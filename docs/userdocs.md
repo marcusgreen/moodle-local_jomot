@@ -9,7 +9,7 @@ Each quiz:
 - Reflects the individual student's own submission, not a generic template
 - Appears automatically after the next cron run — no manual step needed
 - Is placed directly below the assignment it comes from, in the same section (newest quiz first)
-- Is named `firstname-lastname_assignmentname` after the student who submitted
+- Is named `assignmentname (Student Name)` after the student who submitted, e.g. `Essay 1 (Adam Smith)`
 - Can only be seen and taken by the student it is named after (hidden from everyone else)
 - Is replaced when the student submits again, so it reflects their latest work. If the student
   has already attempted the old quiz, it is kept (with its grade) and the new quiz is added

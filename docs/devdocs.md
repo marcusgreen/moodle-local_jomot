@@ -83,7 +83,7 @@ Cron
        │    ├─ assignsubmission_onlinetext → strip_tags
        │    └─ assignsubmission_file files → local_ai_content document_extractor
        └─ create_quiz::create(courseid, assignmentname, overrides, text, numquestions)
-            ├─ name = "firstname-lastname_<assignmentname>" (lowercased names)
+            ├─ name = "<assignmentname> (<student fullname>)"
             ├─ fetch_ai_questions()          ← AI call happens BEFORE any DB writes
             ├─ build_moduleinfo()            ← plugin defaults + per-user availability
             ├─ apply_template_to_moduleinfo()  (if template quiz set)
@@ -213,7 +213,9 @@ Two entry points share the same logic:
 Key steps inside `create()`:
 
 1. **Naming.** If `useremail` matches a non-deleted user, the quiz name becomes
-   `strtolower(firstname) . '-' . strtolower(lastname) . '_' . <name>`.
+   `<name> (<fullname>)` via the `quiznameforstudent` lang string, e.g.
+   `Essay (Adam Smith)`. If the user's full name is empty, the name is left
+   unchanged.
 2. **AI questions first.** `fetch_ai_questions()` runs before any DB writes, so a
    failed or unparseable AI response throws without leaving an empty quiz behind.
    Skipped entirely when the submission text is empty (the quiz is then created
