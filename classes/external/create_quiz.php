@@ -318,7 +318,8 @@ class create_quiz extends external_api {
         if (!empty($params['useremail'])) {
             $user = $DB->get_record('user', ['email' => $params['useremail'], 'deleted' => 0]);
             if ($user) {
-                $params['name'] = strtolower($user->firstname) . '-' . strtolower($user->lastname) . '_' . $params['name'];
+                $params['name'] = \core_text::strtolower($user->firstname) . '-'
+                    . \core_text::strtolower($user->lastname) . '_' . $params['name'];
             }
         }
 
