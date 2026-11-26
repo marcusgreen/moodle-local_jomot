@@ -50,11 +50,18 @@ class observer {
             return;
         }
 
+        // One quiz per submission attempt: assessable_submitted fires on every save
+        // when submission drafts are off, but a new attempt has a new submission id.
+        if (\local_jomot\task\create_quiz_adhoc::existing_quiz_id((int) $event->objectid)) {
+            return;
+        }
+
         // Slow work (reading files, document conversion) is left to the adhoc task
         // under cron; the observer only passes the ids needed to locate the submission.
         $task = new \local_jomot\task\create_quiz_adhoc();
         $task->set_custom_data([
             'courseid'       => (int) $cm->course,
+            'assignmentid'   => (int) $cm->instance,
             'userid'         => (int) $event->userid,
             'assignmentname' => $cm->name,
             'contextid'      => (int) $event->contextid,
@@ -66,6 +73,8 @@ class observer {
             'questionmark'   => (float) ($config->questionmark ?? 1) ?: 1.0,
             'quizgrade'      => isset($config->quizgrade) ? (float) $config->quizgrade : null,
         ]);
-        \core\task\manager::queue_adhoc_task($task);
+        // Skip queueing when an identical task is already waiting (repeated saves
+        // before cron runs); the task itself re-checks for an existing quiz.
+        \core\task\manager::queue_adhoc_task($task, true);
     }
 }

@@ -19,7 +19,7 @@ namespace local_jomot\task;
 use advanced_testcase;
 
 /**
- * Tests for where the adhoc task places the generated quiz on the course page.
+ * Tests for the adhoc task: quiz placement on the course page and one quiz per submission.
  *
  * @package    local_jomot
  * @copyright  2026 Marcus Green
@@ -55,13 +55,30 @@ final class create_quiz_adhoc_test extends advanced_testcase {
     private function run_task(int $contextid): \cm_info {
         global $DB;
 
+        $this->execute_task($contextid, 0);
+
+        $quiz = $DB->get_record('quiz', ['course' => $this->course->id], '*', MUST_EXIST);
+        return get_fast_modinfo($this->course->id)->get_instances_of('quiz')[$quiz->id];
+    }
+
+    /**
+     * Executes the adhoc task for a submission.
+     *
+     * The submission id need not exist: with no online text or files the
+     * extracted text is empty, so no AI request is made.
+     *
+     * @param int $contextid Assignment module context id (0 = none).
+     * @param int $submissionid Submission id (0 = no de-duplication).
+     */
+    private function execute_task(int $contextid, int $submissionid): void {
         $task = new create_quiz_adhoc();
         $task->set_custom_data([
             'courseid'       => $this->course->id,
+            'assignmentid'   => 0,
             'userid'         => $this->student->id,
             'assignmentname' => 'Essay',
             'contextid'      => $contextid,
-            'submissionid'   => 0,
+            'submissionid'   => $submissionid,
             'numquestions'   => 1,
             'templatequiz'   => 0,
         ]);
@@ -69,9 +86,6 @@ final class create_quiz_adhoc_test extends advanced_testcase {
         ob_start();
         $task->execute();
         ob_end_clean();
-
-        $quiz = $DB->get_record('quiz', ['course' => $this->course->id], '*', MUST_EXIST);
-        return get_fast_modinfo($this->course->id)->get_instances_of('quiz')[$quiz->id];
     }
 
     /**
@@ -203,5 +217,54 @@ final class create_quiz_adhoc_test extends advanced_testcase {
         $quizcm = $this->run_task($contextid);
 
         $this->assertSame(0, (int) $quizcm->sectionnum);
+    }
+
+    /**
+     * Running the task twice for the same submission creates only one quiz.
+     */
+    public function test_one_quiz_per_submission(): void {
+        global $DB;
+
+        $this->execute_task(0, 1001);
+        $this->execute_task(0, 1001);
+
+        $this->assertSame(1, $DB->count_records('quiz', ['course' => $this->course->id]));
+        $this->assertSame(1, $DB->count_records('local_jomot_quizzes', ['submissionid' => 1001]));
+    }
+
+    /**
+     * A new submission attempt (new submission id) gets its own quiz.
+     */
+    public function test_new_attempt_gets_new_quiz(): void {
+        global $DB;
+
+        $this->execute_task(0, 1001);
+        $this->execute_task(0, 1002);
+
+        $this->assertSame(2, $DB->count_records('quiz', ['course' => $this->course->id]));
+        $this->assertNotEquals(
+            create_quiz_adhoc::existing_quiz_id(1001),
+            create_quiz_adhoc::existing_quiz_id(1002)
+        );
+    }
+
+    /**
+     * Deleting the generated quiz lets the same submission generate a new one.
+     */
+    public function test_deleted_quiz_is_regenerated(): void {
+        global $DB;
+
+        $this->execute_task(0, 1001);
+        $first = create_quiz_adhoc::existing_quiz_id(1001);
+        $this->delete_cm((int) get_coursemodule_from_instance('quiz', $first)->id);
+
+        $this->assertNull(create_quiz_adhoc::existing_quiz_id(1001));
+
+        $this->execute_task(0, 1001);
+        $second = create_quiz_adhoc::existing_quiz_id(1001);
+
+        $this->assertNotNull($second);
+        $this->assertNotEquals($first, $second);
+        $this->assertSame(1, $DB->count_records('local_jomot_quizzes', ['submissionid' => 1001]));
     }
 }
