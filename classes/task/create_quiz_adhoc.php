@@ -79,7 +79,7 @@ class create_quiz_adhoc extends \core\task\adhoc_task {
             $quizid = $this->create_quiz($data, $user);
 
             $DB->insert_record('local_jomot_quizzes', (object) [
-                'assignmentid' => (int) ($data->assignmentid ?? 0),
+                'assignmentid' => self::assignment_id($data, $submissionid),
                 'submissionid' => $submissionid,
                 'userid'       => (int) $user->id,
                 'quizid'       => $quizid,
@@ -88,6 +88,23 @@ class create_quiz_adhoc extends \core\task\adhoc_task {
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * Returns the assignment id for the task, falling back to the submission's
+     * assignment for tasks queued before assignmentid was part of the custom data.
+     *
+     * @param \stdClass $data Task custom data.
+     * @param int $submissionid
+     * @return int The assign id, or 0 when it cannot be found.
+     */
+    private static function assignment_id(\stdClass $data, int $submissionid): int {
+        global $DB;
+
+        if (!empty($data->assignmentid)) {
+            return (int) $data->assignmentid;
+        }
+        return (int) $DB->get_field('assign_submission', 'assignment', ['id' => $submissionid]);
     }
 
     /**
