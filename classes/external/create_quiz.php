@@ -311,13 +311,15 @@ class create_quiz extends external_api {
             'preferredbehaviour' => 'deferredfeedback',
             'visible'            => 0,
             'sectionnum'         => 0,
+            'beforemod'          => null,
             'useremail'          => '',
         ], $overrides);
 
         if (!empty($params['useremail'])) {
             $user = $DB->get_record('user', ['email' => $params['useremail'], 'deleted' => 0]);
             if ($user) {
-                $params['name'] = strtolower($user->firstname) . '-' . strtolower($user->lastname) . '_' . $params['name'];
+                $params['name'] = \core_text::strtolower($user->firstname) . '-'
+                    . \core_text::strtolower($user->lastname) . '_' . $params['name'];
             }
         }
 
@@ -600,6 +602,8 @@ class create_quiz extends external_api {
         $moduleinfo->module              = $module->id;
         $moduleinfo->course              = $course->id;
         $moduleinfo->section             = $params['sectionnum'];
+        // Course module id to insert the quiz before (null = end of section).
+        $moduleinfo->beforemod           = $params['beforemod'] ?? null;
         $moduleinfo->visible             = $params['visible'];
         $moduleinfo->visibleoncoursepage = 1;
         $moduleinfo->groupmode           = 0;
