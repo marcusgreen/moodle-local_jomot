@@ -154,6 +154,17 @@ deleted, no placement overrides are passed and the quiz goes to section 0.
 If the assignment's section is hidden, students cannot reach the quiz until the
 section is shown, whatever `quizvisible` says.
 
+**Replacing the previous quiz.** Each student has one current quiz per
+assignment, tracked in `local_jomot_quizzes` (newest row wins). Under a lock on
+the assignment and student, the task looks up the current quiz, creates the new
+one, records it, then deletes the old quiz unless `quiz_has_attempts()` is true
+(teacher previews do not count). An attempted quiz is kept with its attempts and
+grade, so the student then sees both. The new quiz is created first so a failed
+generation leaves the old one in place; a failure deleting the old quiz is only
+logged, because retrying the task would generate another quiz. Rows whose quiz
+a teacher has deleted are dropped on lookup. Tasks with no `submissionid` never
+replace anything.
+
 Any exception fails the task; Moodle's task runner retries it with backoff.
 
 ### Submission extraction (`classes/submission_extractor.php`)
@@ -353,10 +364,10 @@ request. Use `create()` / `add_to_quiz()` instead.
 
 ## Behaviour to be aware of
 
-- **One quiz per submission event.** Each `assessable_submitted` event queues a
-  new task. There is no check for a quiz already created for that student and
-  assignment, so resubmissions (where the assignment allows them) produce
-  additional quizzes.
+- **Every submission regenerates the quiz.** Each `assessable_submitted` event
+  queues a task (identical tasks still waiting for cron are merged). With
+  submission drafts off that event fires on every save, so each save after the
+  quiz was built costs another AI request and replaces the quiz.
 - **Partial failure after `add_moduleinfo()`.** The AI call is done up front, but
   if template copying or question creation throws after the quiz exists, the task
   retry will create a second quiz.
@@ -377,7 +388,7 @@ Tests live in `tests/`:
 | `external/create_quiz_test.php` | Web service, availability restriction, adhoc task, submission → quiz end-to-end, `quizvisible`, prompt building and the additional prompt reaching the task |
 | `external/create_quiz_template_test.php` | Copying template questions |
 | `external/add_question_test.php` | aitext question creation and validation |
-| `task/create_quiz_adhoc_test.php` | Quiz placement after the assignment: same section, subsection, end of section, moved assignment, fallback to section 0 |
+| `task/create_quiz_adhoc_test.php` | Quiz placement after the assignment: same section, subsection, end of section, moved assignment, fallback to section 0; replacing the previous quiz, keeping an attempted one |
 | `behat/admin_settings.feature` | Admin can view and save the task and output-format prompts |
 
 Run each test file from the Moodle root, for example:

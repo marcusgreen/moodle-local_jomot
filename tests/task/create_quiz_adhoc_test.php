@@ -19,7 +19,7 @@ namespace local_jomot\task;
 use advanced_testcase;
 
 /**
- * Tests for the adhoc task: quiz placement on the course page and one quiz per submission.
+ * Tests for the adhoc task: quiz placement on the course page and replacing a student's quiz.
  *
  * @package    local_jomot
  * @copyright  2026 Marcus Green
@@ -68,14 +68,15 @@ final class create_quiz_adhoc_test extends advanced_testcase {
      * extracted text is empty, so no AI request is made.
      *
      * @param int $contextid Assignment module context id (0 = none).
-     * @param int $submissionid Submission id (0 = no de-duplication).
+     * @param int $submissionid Submission id (0 = never replaces an earlier quiz).
+     * @param int|null $userid Submitting student (default: the test student).
      */
-    private function execute_task(int $contextid, int $submissionid): void {
+    private function execute_task(int $contextid, int $submissionid, ?int $userid = null): void {
         $task = new create_quiz_adhoc();
         $task->set_custom_data([
             'courseid'       => $this->course->id,
             'assignmentid'   => 0,
-            'userid'         => $this->student->id,
+            'userid'         => $userid ?? $this->student->id,
             'assignmentname' => 'Essay',
             'contextid'      => $contextid,
             'submissionid'   => $submissionid,
@@ -220,51 +221,126 @@ final class create_quiz_adhoc_test extends advanced_testcase {
     }
 
     /**
-     * Running the task twice for the same submission creates only one quiz.
+     * Returns the student's current quiz id.
+     *
+     * The task data has no assignmentid and the submission ids are fake, so
+     * the task files every quiz under assignment 0.
+     *
+     * @param int|null $userid Student (default: the test student).
+     * @return int|null
      */
-    public function test_one_quiz_per_submission(): void {
-        global $DB;
-
-        $this->execute_task(0, 1001);
-        $this->execute_task(0, 1001);
-
-        $this->assertSame(1, $DB->count_records('quiz', ['course' => $this->course->id]));
-        $this->assertSame(1, $DB->count_records('local_jomot_quizzes', ['submissionid' => 1001]));
+    private function current_quiz(?int $userid = null): ?int {
+        return create_quiz_adhoc::current_quiz_id(0, $userid ?? (int) $this->student->id);
     }
 
     /**
-     * A new submission attempt (new submission id) gets its own quiz.
+     * Records a real (non-preview) attempt on a quiz by the test student.
+     *
+     * @param int $quizid
      */
-    public function test_new_attempt_gets_new_quiz(): void {
+    private function add_attempt(int $quizid): void {
+        global $DB;
+
+        $DB->insert_record('quiz_attempts', (object) [
+            'quiz'         => $quizid,
+            'userid'       => $this->student->id,
+            'attempt'      => 1,
+            'uniqueid'     => 900000 + $quizid,
+            'layout'       => '',
+            'currentpage'  => 0,
+            'preview'      => 0,
+            'state'        => 'finished',
+            'timestart'    => time(),
+            'timefinish'   => time(),
+            'timemodified' => time(),
+        ]);
+    }
+
+    /**
+     * Saving the same submission again replaces the unattempted quiz.
+     */
+    public function test_resubmission_replaces_quiz(): void {
         global $DB;
 
         $this->execute_task(0, 1001);
+        $first = $this->current_quiz();
+        $this->execute_task(0, 1001);
+        $second = $this->current_quiz();
+
+        $this->assertNotEquals($first, $second);
+        $this->assertFalse($DB->record_exists('quiz', ['id' => $first]));
+        $this->assertSame(1, $DB->count_records('quiz', ['course' => $this->course->id]));
+        $this->assertSame(1, $DB->count_records('local_jomot_quizzes'));
+    }
+
+    /**
+     * A new submission attempt (new submission id) also replaces the quiz.
+     */
+    public function test_new_attempt_replaces_quiz(): void {
+        global $DB;
+
+        $this->execute_task(0, 1001);
+        $first = $this->current_quiz();
         $this->execute_task(0, 1002);
 
-        $this->assertSame(2, $DB->count_records('quiz', ['course' => $this->course->id]));
-        $this->assertNotEquals(
-            create_quiz_adhoc::existing_quiz_id(1001),
-            create_quiz_adhoc::existing_quiz_id(1002)
-        );
+        $this->assertNotEquals($first, $this->current_quiz());
+        $this->assertSame(1, $DB->count_records('quiz', ['course' => $this->course->id]));
+        $this->assertSame(1002, (int) $DB->get_field('local_jomot_quizzes', 'submissionid', []));
     }
 
     /**
-     * Deleting the generated quiz lets the same submission generate a new one.
+     * A quiz the student has attempted is kept, and the new quiz is added beside it.
+     */
+    public function test_attempted_quiz_is_kept(): void {
+        global $DB;
+
+        $this->execute_task(0, 1001);
+        $first = $this->current_quiz();
+        $this->add_attempt($first);
+
+        $this->execute_task(0, 1001);
+        $second = $this->current_quiz();
+
+        $this->assertNotEquals($first, $second);
+        $this->assertTrue($DB->record_exists('quiz', ['id' => $first]));
+        $this->assertSame(2, $DB->count_records('quiz', ['course' => $this->course->id]));
+        $this->assertSame(2, $DB->count_records('local_jomot_quizzes', ['submissionid' => 1001]));
+    }
+
+    /**
+     * Another student's submission never replaces this student's quiz.
+     */
+    public function test_other_student_quiz_untouched(): void {
+        global $DB;
+
+        $other = $this->getDataGenerator()->create_user();
+
+        $this->execute_task(0, 1001);
+        $mine = $this->current_quiz();
+        $this->execute_task(0, 2001, (int) $other->id);
+
+        $this->assertSame($mine, $this->current_quiz());
+        $this->assertNotNull($this->current_quiz((int) $other->id));
+        $this->assertSame(2, $DB->count_records('quiz', ['course' => $this->course->id]));
+    }
+
+    /**
+     * A quiz deleted by a teacher is forgotten, and the next submission creates a new one.
      */
     public function test_deleted_quiz_is_regenerated(): void {
         global $DB;
 
         $this->execute_task(0, 1001);
-        $first = create_quiz_adhoc::existing_quiz_id(1001);
+        $first = $this->current_quiz();
         $this->delete_cm((int) get_coursemodule_from_instance('quiz', $first)->id);
 
-        $this->assertNull(create_quiz_adhoc::existing_quiz_id(1001));
+        $this->assertNull($this->current_quiz());
 
         $this->execute_task(0, 1001);
-        $second = create_quiz_adhoc::existing_quiz_id(1001);
+        $second = $this->current_quiz();
 
         $this->assertNotNull($second);
         $this->assertNotEquals($first, $second);
-        $this->assertSame(1, $DB->count_records('local_jomot_quizzes', ['submissionid' => 1001]));
+        $this->assertSame(1, $DB->count_records('local_jomot_quizzes'));
     }
 }

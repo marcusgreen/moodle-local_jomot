@@ -23,11 +23,11 @@
         <KEY NAME="assignmentid" TYPE="unique" FIELDS="assignmentid"/>
       </KEYS>
     </TABLE>
-    <TABLE NAME="local_jomot_quizzes" COMMENT="Quiz generated for each submission attempt, so repeated submit events do not create duplicates">
+    <TABLE NAME="local_jomot_quizzes" COMMENT="Quizzes generated for each student and assignment; the newest is the current one">
       <FIELDS>
         <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
         <FIELD NAME="assignmentid" TYPE="int" LENGTH="10" NOTNULL="true" COMMENT="ID of the assignment instance"/>
-        <FIELD NAME="submissionid" TYPE="int" LENGTH="10" NOTNULL="true" COMMENT="assign_submission id; a new attempt has a new id"/>
+        <FIELD NAME="submissionid" TYPE="int" LENGTH="10" NOTNULL="true" COMMENT="assign_submission id the quiz was generated from"/>
         <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" COMMENT="Student the quiz was generated for"/>
         <FIELD NAME="quizid" TYPE="int" LENGTH="10" NOTNULL="true" COMMENT="ID of the generated quiz instance"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0"/>
@@ -38,7 +38,7 @@
         <KEY NAME="quizid" TYPE="foreign" FIELDS="quizid" REFTABLE="quiz" REFFIELDS="id"/>
       </KEYS>
       <INDEXES>
-        <INDEX NAME="submissionid" UNIQUE="true" FIELDS="submissionid"/>
+        <INDEX NAME="submissionid" UNIQUE="false" FIELDS="submissionid"/>
         <INDEX NAME="assignmentid_userid" UNIQUE="false" FIELDS="assignmentid, userid"/>
       </INDEXES>
     </TABLE>
