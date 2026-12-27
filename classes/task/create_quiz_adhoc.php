@@ -32,7 +32,11 @@ namespace local_jomot\task;
  *   - assignmentid (int): the assignment instance
  *   - userid   (int): the student whose full name becomes the quiz name
  *   - contextid (int): the assignment module context; the quiz is placed directly after it
- *   - submissionid (int): the submission attempt; at most one quiz is generated per attempt
+ *   - submissionid (int): the submission the quiz is generated from
+ *
+ * Each student has one current quiz per assignment. A later submission
+ * replaces it, unless the student has already attempted it: then it is kept
+ * (with its attempts and grade) and the new quiz is added alongside it.
  */
 class create_quiz_adhoc extends \core\task\adhoc_task {
     /**
@@ -56,35 +60,39 @@ class create_quiz_adhoc extends \core\task\adhoc_task {
         $submissionid = (int) ($data->submissionid ?? 0);
 
         if (!$submissionid) {
-            // Without a submission there is nothing to de-duplicate against.
+            // Without a submission there is no earlier quiz to replace.
             $this->create_quiz($data, $user);
             return;
         }
 
-        // Serialise runs for the same submission so two tasks cannot both pass
-        // the existing-quiz check and create a quiz each.
+        $assignmentid = self::assignment_id($data, $submissionid);
+
+        // Serialise runs for the same student and assignment so two tasks cannot
+        // both pick the same previous quiz and leave an extra one behind.
         $lockfactory = \core\lock\lock_config::get_lock_factory('local_jomot');
-        $lock = $lockfactory->get_lock("quiz_submission_{$submissionid}", 60);
+        $lock = $lockfactory->get_lock("quiz_{$assignmentid}_{$user->id}", 60);
         if (!$lock) {
             throw new \moodle_exception('locktimeout');
         }
 
         try {
-            $existing = self::existing_quiz_id($submissionid);
-            if ($existing) {
-                mtrace("local_jomot: quiz {$existing} already exists for submission {$submissionid} - skipping.");
-                return;
-            }
+            $previous = self::current_quiz_id($assignmentid, (int) $user->id);
 
+            // Create the new quiz before removing the old one, so a failed
+            // generation leaves the student with their previous quiz.
             $quizid = $this->create_quiz($data, $user);
 
             $DB->insert_record('local_jomot_quizzes', (object) [
-                'assignmentid' => self::assignment_id($data, $submissionid),
+                'assignmentid' => $assignmentid,
                 'submissionid' => $submissionid,
                 'userid'       => (int) $user->id,
                 'quizid'       => $quizid,
                 'timecreated'  => time(),
             ]);
+
+            if ($previous) {
+                self::remove_unattempted_quiz((int) $data->courseid, $previous);
+            }
         } finally {
             $lock->release();
         }
@@ -108,29 +116,65 @@ class create_quiz_adhoc extends \core\task\adhoc_task {
     }
 
     /**
-     * Returns the quiz already generated for a submission attempt.
+     * Returns the student's current (most recently generated) quiz for an assignment.
      *
-     * A record whose quiz has since been deleted is removed, so deleting a
-     * student's quiz lets the next submit event generate a fresh one.
+     * Records whose quiz has since been deleted are removed along the way.
      *
-     * @param int $submissionid assign_submission id.
+     * @param int $assignmentid
+     * @param int $userid
      * @return int|null Quiz instance id, or null when there is none.
      */
-    public static function existing_quiz_id(int $submissionid): ?int {
+    public static function current_quiz_id(int $assignmentid, int $userid): ?int {
         global $DB;
 
-        $record = $DB->get_record('local_jomot_quizzes', ['submissionid' => $submissionid]);
-        if (!$record) {
-            return null;
+        $records = $DB->get_records(
+            'local_jomot_quizzes',
+            ['assignmentid' => $assignmentid, 'userid' => $userid],
+            'id DESC'
+        );
+        foreach ($records as $record) {
+            $cm = get_coursemodule_from_instance('quiz', $record->quizid);
+            if ($cm && !$cm->deletioninprogress) {
+                return (int) $record->quizid;
+            }
+            $DB->delete_records('local_jomot_quizzes', ['id' => $record->id]);
         }
-
-        $cm = get_coursemodule_from_instance('quiz', $record->quizid);
-        if ($cm && !$cm->deletioninprogress) {
-            return (int) $record->quizid;
-        }
-
-        $DB->delete_records('local_jomot_quizzes', ['id' => $record->id]);
         return null;
+    }
+
+    /**
+     * Deletes a replaced quiz unless the student has attempted it.
+     *
+     * Failures are logged, not thrown: the new quiz already exists, and a retry
+     * of the task would generate yet another one.
+     *
+     * @param int $courseid
+     * @param int $quizid
+     */
+    private static function remove_unattempted_quiz(int $courseid, int $quizid): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/course/lib.php');
+        require_once($CFG->dirroot . '/mod/quiz/locallib.php');
+
+        if (quiz_has_attempts($quizid)) {
+            mtrace("local_jomot: keeping previous quiz {$quizid}, it has attempts.");
+            return;
+        }
+
+        try {
+            $cm = get_coursemodule_from_instance('quiz', $quizid, $courseid, false, MUST_EXIST);
+            // The cm actions API replaces course_delete_module() from Moodle 5.2.
+            $cmactions = \core_courseformat\formatactions::cm($courseid);
+            if (method_exists($cmactions, 'delete')) {
+                $cmactions->delete((int) $cm->id);
+            } else {
+                course_delete_module((int) $cm->id);
+            }
+            $DB->delete_records('local_jomot_quizzes', ['quizid' => $quizid]);
+            mtrace("local_jomot: replaced previous quiz {$quizid}.");
+        } catch (\Throwable $e) {
+            mtrace("local_jomot: WARNING could not delete previous quiz {$quizid}: " . $e->getMessage());
+        }
     }
 
     /**

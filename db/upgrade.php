@@ -127,5 +127,23 @@ function xmldb_local_jomot_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026112600, 'local', 'jomot');
     }
 
+    if ($oldversion < 2026122700) {
+        // A submission can now have several quizzes (an attempted one is kept
+        // when the student resubmits), so submissionid is no longer unique.
+        $table = new xmldb_table('local_jomot_quizzes');
+
+        $index = new xmldb_index('submissionid', XMLDB_INDEX_UNIQUE, ['submissionid']);
+        if ($dbman->index_exists($table, $index)) {
+            $dbman->drop_index($table, $index);
+        }
+
+        $index = new xmldb_index('submissionid', XMLDB_INDEX_NOTUNIQUE, ['submissionid']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+
+        upgrade_plugin_savepoint(true, 2026122700, 'local', 'jomot');
+    }
+
     return true;
 }
