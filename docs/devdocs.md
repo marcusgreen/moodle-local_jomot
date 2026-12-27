@@ -46,12 +46,13 @@ local/jomot/
 │   ├── event/quiz_created.php      # Event fired after a quiz is generated
 │   ├── external/create_quiz.php    # Web service + create() used by the task; AI call, template copy
 │   ├── external/add_question.php   # Web service + add_to_quiz(); creates aitext questions
-│   └── task/create_quiz_adhoc.php  # Adhoc task: extract → create quiz
+│   ├── privacy/provider.php        # Privacy API: local_jomot_quizzes + submission text sent to AI
+│   └── task/create_quiz_adhoc.php  # Adhoc task: extract → create quiz → replace previous quiz
 ├── cli/unoconv-shim                # Replacement for a unoconv binary broken by newer LibreOffice
 ├── db/
 │   ├── access.php                  # local/jomot:createquiz
 │   ├── events.php                  # Observer registration
-│   ├── install.xml                 # local_jomot_assign_config table
+│   ├── install.xml                 # local_jomot_assign_config, local_jomot_quizzes tables
 │   ├── services.php                # local_jomot_create_quiz, local_jomot_add_question
 │   └── upgrade.php
 ├── lang/en/local_jomot.php
@@ -74,23 +75,27 @@ Student submits assignment
        └─ observer::on_submission()
             ├─ config missing or enable_quiz = 0 → return
             └─ queue create_quiz_adhoc with custom data:
-               courseid, userid, assignmentname, contextid, submissionid,
+               courseid, assignmentid, userid, assignmentname, contextid, submissionid,
                numquestions, templatequiz, quizvisible, prompt, questionmark, quizgrade
 
 Cron
-  └─ create_quiz_adhoc::execute()
+  └─ create_quiz_adhoc::execute()        ← under a lock per assignment + student
+       ├─ current_quiz_id(assignmentid, userid)   ← the quiz this one replaces, if any
        ├─ submission_extractor::extract(contextid, submissionid, userid)
        │    ├─ assignsubmission_onlinetext → strip_tags
        │    └─ assignsubmission_file files → local_ai_content document_extractor
-       └─ create_quiz::create(courseid, assignmentname, overrides, text, numquestions)
-            ├─ name = "<assignmentname> (<student fullname>)"
-            ├─ fetch_ai_questions()          ← AI call happens BEFORE any DB writes
-            ├─ build_moduleinfo()            ← plugin defaults + per-user availability
-            ├─ apply_template_to_moduleinfo()  (if template quiz set)
-            ├─ add_moduleinfo()              ← Moodle core creates the quiz
-            ├─ copy_template_questions()       (if template quiz set)
-            ├─ add_questions_to_quiz()       ← one aitext question per AI result
-            └─ trigger \local_jomot\event\quiz_created
+       ├─ placement_after_assignment()  → sectionnum, beforemod
+       ├─ create_quiz::create(courseid, assignmentname, overrides, text, numquestions)
+       │    ├─ name = "<assignmentname> (<student fullname>)"
+       │    ├─ fetch_ai_questions()          ← AI call happens BEFORE any DB writes
+       │    ├─ build_moduleinfo()            ← plugin defaults + per-user availability
+       │    ├─ apply_template_to_moduleinfo()  (if template quiz set)
+       │    ├─ add_moduleinfo()              ← Moodle core creates the quiz
+       │    ├─ copy_template_questions()       (if template quiz set)
+       │    ├─ add_questions_to_quiz()       ← one aitext question per AI result
+       │    └─ trigger \local_jomot\event\quiz_created
+       ├─ insert local_jomot_quizzes row
+       └─ remove_unattempted_quiz(previous)  ← kept instead if the student attempted it
 ```
 
 ## Components in detail
@@ -332,9 +337,41 @@ One row per assignment (unique key on `assignmentid`).
 | `quizgrade` | number(10,5), nullable | maximum quiz grade; `NULL` = template grade or plugin default |
 | `timecreated` / `timemodified` | int(10) | Unix timestamps |
 
+### `local_jomot_quizzes`
+
+One row per generated quiz. A student's current quiz for an assignment is the
+row with the highest `id` whose quiz still exists; older rows remain only for
+quizzes kept because the student had attempted them.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | int(10) | PK |
+| `assignmentid` | int(10) | `assign.id` |
+| `submissionid` | int(10) | `assign_submission.id` the quiz was generated from; not unique |
+| `userid` | int(10) | the student, FK `user.id` |
+| `quizid` | int(10) | the generated quiz, FK `quiz.id` |
+| `timecreated` | int(10) | Unix timestamp |
+
+Indexes: `submissionid`, and (`assignmentid`, `userid`) for the current-quiz
+lookup. Rows whose quiz was deleted by a teacher are removed lazily by
+`create_quiz_adhoc::current_quiz_id()`.
+
 Schema changes need both `db/install.xml` (fresh installs) and a step in
 `db/upgrade.php` with a new, higher version number and matching
 `upgrade_plugin_savepoint()`.
+
+## Privacy (`classes/privacy/provider.php`)
+
+Implements the metadata, `plugin\provider` and `core_userlist_provider`
+interfaces. User data is the `local_jomot_quizzes` rows, held in the
+assignment's module context: export, delete for a user, delete for several
+users and delete for a context all work on those rows. The submission text sent
+to the AI service is declared as an external location (`ai`).
+
+The generated quizzes and their attempts are left to `mod_quiz`'s own provider.
+That provider removes attempts but not the quiz itself, so a student's name in a
+quiz title survives a privacy deletion; deleting the user's rows also drops the
+link from the student to their quiz.
 
 ## Web services
 
@@ -372,12 +409,12 @@ request. Use `create()` / `add_to_quiz()` instead.
   quiz was built costs another AI request and replaces the quiz.
 - **Partial failure after `add_moduleinfo()`.** The AI call is done up front, but
   if template copying or question creation throws after the quiz exists, the task
-  retry will create a second quiz.
+  retry will create a second quiz. The first is never recorded in
+  `local_jomot_quizzes`, so a later submission does not replace it.
 - **Access is by email.** Changing a student's email after generation breaks the
   availability restriction on quizzes already created for them.
-- **No privacy provider.** The plugin has no `classes/privacy/provider.php`. The
-  config table holds no personal data, but submission text is sent to external
-  AI services via `local_ai_content` and `tool_ai_bridge`.
+- **Attempted quizzes accumulate.** A quiz the student has attempted is kept when
+  they resubmit, and has the same name as its replacement.
 
 ## Testing
 
@@ -390,6 +427,7 @@ Tests live in `tests/`:
 | `external/create_quiz_test.php` | Web service, availability restriction, adhoc task, submission → quiz end-to-end, `quizvisible`, prompt building and the additional prompt reaching the task |
 | `external/create_quiz_template_test.php` | Copying template questions |
 | `external/add_question_test.php` | aitext question creation and validation |
+| `privacy/provider_test.php` | Privacy metadata, contexts, users, export and the three delete paths |
 | `task/create_quiz_adhoc_test.php` | Quiz placement after the assignment: same section, subsection, end of section, moved assignment, fallback to section 0; replacing the previous quiz, keeping an attempted one |
 | `behat/admin_settings.feature` | Admin can view and save the task and output-format prompts |
 
